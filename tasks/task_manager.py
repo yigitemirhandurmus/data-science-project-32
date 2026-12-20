@@ -10,6 +10,21 @@ Her fonksiyonun pass kısmını doldur. Testleri çalıştır, hepsi geçene kad
 iterate et: `python watch.py` veya `pytest tests/test_question.py -v`
 """
 
+import numpy as np
+import pandas as pd
+from sklearn.metrics import (
+    accuracy_score,
+    confusion_matrix,
+    f1_score,
+    precision_recall_curve,
+    precision_score,
+    recall_score,
+)
+from sklearn.model_selection import cross_val_score, train_test_split
+from sklearn.neighbors import KNeighborsClassifier
+from sklearn.pipeline import Pipeline
+from sklearn.preprocessing import StandardScaler
+
 
 # 1. Veri setini yükle
 def load_diabetes_data(path='data/diabetes.csv'):
@@ -26,7 +41,7 @@ def load_diabetes_data(path='data/diabetes.csv'):
 
     İpucu: pd.read_csv(path) yeterli.
     """
-    pass
+    return pd.read_csv(path)
 
 
 # 2. Veriyi keşfet
@@ -56,7 +71,19 @@ def explore_data(df):
     - (df[col] == 0).sum() → her sütundaki sıfır sayısı
     - diabetes_rate = pozitif / toplam
     """
-    pass
+    zero_cols = ['Glucose', 'BloodPressure', 'SkinThickness', 'Insulin', 'BMI']
+    class_distribution = {
+        int(k): int(v) for k, v in df['Outcome'].value_counts().to_dict().items()
+    }
+    diabetes_rate = float(class_distribution.get(1, 0) / len(df))
+    zero_counts = {col: int((df[col] == 0).sum()) for col in zero_cols}
+
+    return {
+        'shape': df.shape,
+        'class_distribution': class_distribution,
+        'diabetes_rate': diabetes_rate,
+        'zero_counts': zero_counts,
+    }
 
 
 # 3. Sentinel 0'ları NaN'a çevir
@@ -81,7 +108,10 @@ def clean_sentinel_zeros(df):
     - sentinel_cols = ['Glucose', 'BloodPressure', 'SkinThickness', 'Insulin', 'BMI']
     - df_clean[sentinel_cols] = df_clean[sentinel_cols].replace(0, np.nan)
     """
-    pass
+    sentinel_cols = ['Glucose', 'BloodPressure', 'SkinThickness', 'Insulin', 'BMI']
+    df_clean = df.copy()
+    df_clean[sentinel_cols] = df_clean[sentinel_cols].replace(0, np.nan)
+    return df_clean
 
 
 # 4. Eksik değerleri median ile doldur
@@ -101,7 +131,7 @@ def impute_missing(df):
 
     İpucu: df.fillna(df.median()) — her sütunun kendi median'ı kullanılır.
     """
-    pass
+    return df.fillna(df.median(numeric_only=True))
 
 
 # 5. Train / test böl
@@ -122,7 +152,12 @@ def split_data(df):
     Returns:
         tuple: (X_train, X_test, y_train, y_test)
     """
-    pass
+    X = df.drop(columns=['Outcome'])
+    y = df['Outcome']
+    X_train, X_test, y_train, y_test = train_test_split(
+        X, y, test_size=0.2, stratify=y, random_state=42
+    )
+    return X_train, X_test, y_train, y_test
 
 
 # 6. KNN Pipeline kur
@@ -140,7 +175,10 @@ def build_knn_pipeline(k=5):
         sklearn.pipeline.Pipeline: adımlar
             [('scaler', StandardScaler()), ('knn', KNeighborsClassifier(n_neighbors=k))]
     """
-    pass
+    return Pipeline([
+        ('scaler', StandardScaler()),
+        ('knn', KNeighborsClassifier(n_neighbors=k)),
+    ])
 
 
 # 7. Modeli eğit
@@ -151,7 +189,8 @@ def train_model(pipeline, X_train, y_train):
     Returns:
         sklearn.pipeline.Pipeline: eğitilmiş pipeline
     """
-    pass
+    pipeline.fit(X_train, y_train)
+    return pipeline
 
 
 # 8. Modeli değerlendir (default threshold = 0.5)
@@ -173,7 +212,14 @@ def evaluate_model(pipeline, X_test, y_test):
       recall_score, f1_score, confusion_matrix
     - y_pred = pipeline.predict(X_test)
     """
-    pass
+    y_pred = pipeline.predict(X_test)
+    return {
+        'accuracy': float(accuracy_score(y_test, y_pred)),
+        'precision': float(precision_score(y_test, y_pred, zero_division=0)),
+        'recall': float(recall_score(y_test, y_pred, zero_division=0)),
+        'f1': float(f1_score(y_test, y_pred, zero_division=0)),
+        'confusion_matrix': confusion_matrix(y_test, y_pred),
+    }
 
 
 # 9. Cross-validation ile en iyi k'yı bul
@@ -201,7 +247,20 @@ def find_best_k(X_train, y_train, k_values=[3, 5, 7, 9, 11, 15, 21], cv=5):
     - from sklearn.model_selection import cross_val_score
     - cross_val_score(pipeline, X_train, y_train, cv=cv, scoring='accuracy').mean()
     """
-    pass
+    all_scores = {}
+    for k in k_values:
+        pipeline = build_knn_pipeline(k=k)
+        cv_score = cross_val_score(
+            pipeline, X_train, y_train, cv=cv, scoring='accuracy'
+        ).mean()
+        all_scores[k] = float(cv_score)
+
+    best_k = max(all_scores, key=all_scores.get)
+    return {
+        'best_k': int(best_k),
+        'best_cv_score': float(all_scores[best_k]),
+        'all_scores': all_scores,
+    }
 
 
 # 10. Hedef recall'a ulaşan threshold'u bul
@@ -232,7 +291,23 @@ def find_threshold_for_recall(pipeline, X_test, y_test, target_recall=0.85):
     - thresholds dizisi precision/recall'dan 1 eleman kısa olur (son
       eleman threshold=∞ için, recall=0, precision=1) — dikkat et.
     """
-    pass
+    y_scores = pipeline.predict_proba(X_test)[:, 1]
+    precision, recall, thresholds = precision_recall_curve(y_test, y_scores)
+
+    precisions = precision[:-1]
+    recalls = recall[:-1]
+
+    valid_indices = np.where(recalls >= target_recall)[0]
+    if len(valid_indices) > 0:
+        best_idx = valid_indices[np.argmax(precisions[valid_indices])]
+    else:
+        best_idx = int(np.argmax(recalls))
+
+    return {
+        'threshold': float(thresholds[best_idx]),
+        'recall_achieved': float(recalls[best_idx]),
+        'precision_at_threshold': float(precisions[best_idx]),
+    }
 
 
 # 11. Özel threshold'da değerlendirme
@@ -254,7 +329,15 @@ def evaluate_at_threshold(pipeline, X_test, y_test, threshold):
     - y_proba = pipeline.predict_proba(X_test)[:, 1]
     - y_pred = (y_proba >= threshold).astype(int)
     """
-    pass
+    y_proba = pipeline.predict_proba(X_test)[:, 1]
+    y_pred = (y_proba >= threshold).astype(int)
+    return {
+        'accuracy': float(accuracy_score(y_test, y_pred)),
+        'precision': float(precision_score(y_test, y_pred, zero_division=0)),
+        'recall': float(recall_score(y_test, y_pred, zero_division=0)),
+        'f1': float(f1_score(y_test, y_pred, zero_division=0)),
+        'confusion_matrix': confusion_matrix(y_test, y_pred),
+    }
 
 
 # 12. Farklı threshold'ları karşılaştır
@@ -274,7 +357,16 @@ def compare_thresholds(pipeline, X_test, y_test, thresholds=[0.3, 0.4, 0.5, 0.6,
 
     İpucu: evaluate_at_threshold'u her threshold için çağırabilirsin.
     """
-    pass
+    results = []
+    for threshold in thresholds:
+        metrics = evaluate_at_threshold(pipeline, X_test, y_test, threshold)
+        results.append({
+            'threshold': float(threshold),
+            'precision': metrics['precision'],
+            'recall': metrics['recall'],
+            'f1': metrics['f1'],
+        })
+    return results
 
 
 # 13. Tek hasta için tahmin + risk seviyesi
@@ -304,7 +396,26 @@ def predict_patient(pipeline, patient_features, threshold=0.5):
     - list/array ise → np.array(patient_features).reshape(1, -1)
     - proba = pipeline.predict_proba(X_new)[0, 1]
     """
-    pass
+    if isinstance(patient_features, dict):
+        X_new = pd.DataFrame([patient_features])
+    else:
+        X_new = np.array(patient_features).reshape(1, -1)
+
+    proba = float(pipeline.predict_proba(X_new)[0, 1])
+    predicted = int(proba >= threshold)
+
+    if proba < 0.3:
+        risk_level = 'low'
+    elif proba < 0.6:
+        risk_level = 'medium'
+    else:
+        risk_level = 'high'
+
+    return {
+        'predicted': predicted,
+        'probability': proba,
+        'risk_level': risk_level,
+    }
 
 
 # 14. Cross-validation — recall odaklı
@@ -326,7 +437,12 @@ def cross_validate_model(pipeline, X, y, cv=5):
     - mean = scores.mean(), std = scores.std()
     - scores.tolist() ile listeye çevir
     """
-    pass
+    scores = cross_val_score(pipeline, X, y, cv=cv, scoring='recall')
+    return {
+        'mean_recall': float(scores.mean()),
+        'std_recall': float(scores.std()),
+        'scores': scores.tolist(),
+    }
 
 
 # 15. Tüm pipeline'ı uçtan uca çalıştır
@@ -353,7 +469,44 @@ def run_pipeline():
             'sample_prediction': dict (predict_patient çıktısı),
         }
     """
-    pass
+    df = load_diabetes_data()
+    df_clean = impute_missing(clean_sentinel_zeros(df))
+    X_train, X_test, y_train, y_test = split_data(df_clean)
+
+    best_k = find_best_k(X_train, y_train)['best_k']
+    pipeline = build_knn_pipeline(k=best_k)
+    pipeline = train_model(pipeline, X_train, y_train)
+
+    default_metrics = evaluate_model(pipeline, X_test, y_test)
+    optimized_threshold = find_threshold_for_recall(
+        pipeline, X_test, y_test, target_recall=0.85
+    )['threshold']
+    optimized_metrics = evaluate_at_threshold(
+        pipeline, X_test, y_test, optimized_threshold
+    )
+
+    sample_patient = {
+        'Pregnancies': 2,
+        'Glucose': 148,
+        'BloodPressure': 72,
+        'SkinThickness': 35,
+        'Insulin': 125,
+        'BMI': 33.6,
+        'DiabetesPedigreeFunction': 0.627,
+        'Age': 50,
+    }
+    sample_prediction = predict_patient(
+        pipeline, sample_patient, threshold=optimized_threshold
+    )
+
+    return {
+        'best_k': int(best_k),
+        'test_accuracy_default': default_metrics['accuracy'],
+        'test_recall_default': default_metrics['recall'],
+        'test_recall_optimized': optimized_metrics['recall'],
+        'optimized_threshold': optimized_threshold,
+        'sample_prediction': sample_prediction,
+    }
 
 
 if __name__ == "__main__":
@@ -365,3 +518,4 @@ if __name__ == "__main__":
     print(f"  Recall (optimized) : {result['test_recall_optimized']:.2%}")
     print(f"  Threshold          : {result['optimized_threshold']:.3f}")
     print(f"  Sample prediction  : {result['sample_prediction']}")
+    
